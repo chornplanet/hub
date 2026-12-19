@@ -1,0 +1,8 @@
+[Unit]
+Description=Deploy the current checked Chorn Planet Hub main release
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/chornplanet/.system/hub
+ExecStart=/bin/bash %h/chornplanet/.system/hub/scripts/deploy-main.sh
+TimeoutStartSec=15min
