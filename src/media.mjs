@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { open, realpath, stat, unlink } from "node:fs/promises";
-import { join } from "node:path";
+import { open, realpath, rmdir, stat, unlink } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const encoder = fileURLToPath(new URL("../image-processing/build_webp.py", import.meta.url));
@@ -166,9 +166,13 @@ export async function buildMedia(storage, root, job, python) {
 }
 
 export async function cleanMedia(storage, root, job) {
-  const { targets } = await mediaPlan(storage, job.drama_trailer_id, job.year);
+  const { directory, targets } = await mediaPlan(storage, job.drama_trailer_id, job.year);
+  const directories = new Set();
   let retained = 0;
   for (const asset of targets) {
+    for (let parent = dirname(asset.key); parent !== directory; parent = dirname(parent)) {
+      directories.add(parent);
+    }
     try {
       const local = await localFile(root, asset.key);
       if (!local) continue;
@@ -187,5 +191,18 @@ export async function cleanMedia(storage, root, job) {
       if (error.code !== "ENOENT") retained++;
     }
   }
+
+  let failedDirectories = 0;
+  for (const relative of [...directories].sort((a, b) => b.length - a.length)) {
+    const folder = join(root, relative);
+    try {
+      if (await realpath(folder) !== folder) throw new Error("Directory resolves to an unexpected local path");
+      await rmdir(folder);
+    } catch (error) {
+      if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(error.code)) failedDirectories++;
+    }
+  }
+
   if (retained) throw new Error(`${retained} local asset(s) could not be verified or removed`);
+  if (failedDirectories) throw new Error(`Could not check or remove local media directories (${failedDirectories})`);
 }
