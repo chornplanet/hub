@@ -1,15 +1,16 @@
-"""Stage missing variants from a Connect R2 manifest for manual upload."""
+"""Stage missing variants from a Drama R2 manifest on the Hub host."""
 
 import json
+import os
 import re
 import sys
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from PIL import Image
 
-DRIVE_ROOT = Path("/mnt/g/My Drive/Chorn Planet")
 MAX_SOURCE_BYTES = 12 * 1024 * 1024
 MAX_SOURCE_PIXELS = 6_000_000
 MAX_TARGET_PIXELS = 4_000_000
@@ -97,18 +98,16 @@ def stage_variant(root, variant, image):
     if not target.exists():
         target.parent.mkdir(parents=True, exist_ok=True)
         encoded = encode_variant(image, variant)
+        # Publish a complete file so an interrupted encoder cannot leave a truncated asset.
+        with NamedTemporaryFile(dir=target.parent, prefix=".hub-", suffix=".tmp", delete=False) as output:
+            temporary = Path(output.name)
         try:
-            output = target.open("xb")
-        except FileExistsError:
-            pass
-        else:
-            try:
-                with output:
-                    output.write(encoded)
-            except BaseException:
-                target.unlink(missing_ok=True)
-                raise
-            return "staged"
+            temporary.write_bytes(encoded)
+            if not target.exists() and target.resolve() == target:
+                temporary.replace(target)
+                return "staged"
+        finally:
+            temporary.unlink(missing_ok=True)
     fmt = "PNG" if variant.name == "open_graph" else "WEBP"
     with Image.open(target, formats=[fmt]) as existing:
         if existing.size != expected_size:
@@ -152,8 +151,8 @@ def source_path(root, directory, key):
 
 
 def read_source(root, directory, source_key):
-    local_source = source_path(root, directory, source_key).resolve(strict=True)
-    if not local_source.is_relative_to(root / "drama"):
+    local_source = source_path(root, directory, source_key)
+    if not local_source.is_relative_to(root / "drama") or local_source.resolve(strict=True) != local_source:
         raise ValueError("Source PNG resolves outside the Drama directory")
     with local_source.open("rb") as file:
         source = file.read(MAX_SOURCE_BYTES + 1)
@@ -171,7 +170,7 @@ def main():
         rf"drama/life-story-[0-9]+/{trailer}", directory
     ):
         raise ValueError("Invalid trailer directory")
-    root = DRIVE_ROOT.resolve(strict=True)
+    root = Path(os.environ["LOCAL_DIRECTORY_PARENT"]).resolve(strict=True)
     if task.get("preflight") is True:
         failed = []
         for group, size in GROUP_SIZES.items():

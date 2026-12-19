@@ -11,47 +11,87 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   checks:
-    name: Connect checks
+    name: Hub checks
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-
+    timeout-minutes: 20
     steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          run_install: false
-
-      - name: Set up Node.js
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '24'
           cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Type-check Worker and scripts
-        run: pnpm check
-
-      - name: Run tests
-        run: pnpm test
-
-      - name: Build Worker (dry run)
-        run: pnpm build
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.13.17'
+      - run: pnpm install --frozen-lockfile
+      - run: uv sync --project image-processing --locked
+      - run: pnpm check
+      - run: pnpm test
+      - run: uv run --project image-processing --locked python -m unittest discover -s tests -p test_build_webp.py
+      - run: pnpm build
+        if: github.event_name == 'pull_request' || vars.HUB_DEPLOY_ENABLED != 'true'
 
-      - name: Test image generation
-        run: uv run --project image-processing --locked python -m unittest discover -s tests -p test_build_webp.py
+  publish:
+    name: Publish Hub production image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.HUB_DEPLOY_ENABLED == 'true'
+    needs: checks
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      packages: write
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and publish the checked main commit
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_SHA"
+          docker build --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --tag "$image" .
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$image"
+
+  deploy:
+    name: Deploy Hub to production WSL
+    if: vars.HUB_SSH_DEPLOY_ENABLED == 'true'
+    needs: publish
+    runs-on: ubuntu-latest
+    environment: production
+    permissions: {}
+    timeout-minutes: 20
+    steps:
+      - name: Deploy the published commit over SSH
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ vars.HUB_DEPLOY_SSH_HOST }}
+          DEPLOY_USER: ${{ vars.HUB_DEPLOY_SSH_USER }}
+          DEPLOY_PORT: ${{ vars.HUB_DEPLOY_SSH_PORT || '22' }}
+          DEPLOY_KEY: ${{ secrets.HUB_DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.HUB_DEPLOY_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          : "${DEPLOY_HOST:?Set HUB_DEPLOY_SSH_HOST in production}" \
+            "${DEPLOY_USER:?Set HUB_DEPLOY_SSH_USER in production}" \
+            "${DEPLOY_KEY:?Set HUB_DEPLOY_SSH_KEY in production}" \
+            "${DEPLOY_KNOWN_HOSTS:?Set HUB_DEPLOY_SSH_KNOWN_HOSTS in production}"
+          umask 077
+          ssh_dir=$(mktemp -d "$RUNNER_TEMP/hub-ssh.XXXXXX")
+          trap 'rm -f -- "$ssh_dir/key" "$ssh_dir/known_hosts"; rmdir -- "$ssh_dir"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          ssh -o BatchMode=yes -o ConnectTimeout=15 -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" \
+            -i "$ssh_dir/key" -p "$DEPLOY_PORT" -l "$DEPLOY_USER" \
+            -- "$DEPLOY_HOST" "deploy $GITHUB_SHA"

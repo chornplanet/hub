@@ -1,0 +1,31 @@
+services:
+  hub:
+    build: .
+    image: ${HUB_IMAGE:-chornplanet-hub:local}
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 2m
+    ports:
+      - "127.0.0.1:18787:8787"
+    env_file: .env
+    environment:
+      LOCAL_DIRECTORY_PARENT: /media
+      HOST: 0.0.0.0
+      PORT: 8787
+      HUB_DB_PATH: /state/hub.sqlite
+      HUB_PYTHON: /app/image-processing/.venv/bin/python
+    volumes:
+      - type: bind
+        source: "${LOCAL_DIRECTORY_PARENT:?Set LOCAL_DIRECTORY_PARENT in .env}/drama"
+        target: /media/drama
+        bind:
+          create_host_path: false
+      - hub-state:/state
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+volumes:
+  hub-state:
