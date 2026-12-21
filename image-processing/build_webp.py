@@ -146,7 +146,9 @@ def source_path(root, directory, key):
         if legacy.is_file():
             return legacy
         if key == f"{prefix}classroom-behind-the-screen/square/s.default.png":
-            return legacy.with_name("s.square.png")
+            for square in (canonical.with_name("s.square.png"), legacy.with_name("s.square.png")):
+                if square.is_file():
+                    return square
     return canonical
 
 

@@ -18,12 +18,9 @@ function assetKey(src, directory, extension) {
   return src.slice("/assets/".length);
 }
 
-export async function mediaPlan(storage, trailer, year) {
-  const directory = `drama/life-story-${year + 543}/${trailer}`;
-  const [manifest, videoManifest] = await Promise.all(
-    ["image", "video"].map((kind) => storage.manifest(`${directory}/${kind}.json`)),
-  );
-  if (manifest.drama_trailer_id !== trailer || videoManifest.drama_trailer_id !== trailer) {
+async function imagePlan(storage, trailer, directory) {
+  const manifest = await storage.manifest(`${directory}/image.json`);
+  if (manifest.drama_trailer_id !== trailer) {
     throw new Error("Drama manifest identity does not match the job");
   }
   const images = Object.entries(groups).flatMap(([group, count]) => {
@@ -40,18 +37,26 @@ export async function mediaPlan(storage, trailer, year) {
         }),
     }));
   });
+  const targets = images.flatMap(({ variants }) => variants);
+  const keys = new Set(targets.map(({ key }) => key));
+  const sources = images.map(({ source }) => source);
+  if (keys.size !== targets.length || new Set(sources).size !== sources.length ||
+      images.some(({ group, source }) => keys.has(source) || dirname(source) !== `${directory}/${group}`)) {
+    throw new Error("Conflicting or misplaced image paths in Drama manifest");
+  }
+  return { manifest, images, targets };
+}
+
+async function videoPlan(storage, trailer, directory) {
+  const videoManifest = await storage.manifest(`${directory}/video.json`);
+  if (videoManifest.drama_trailer_id !== trailer) throw new Error("Drama manifest identity does not match the job");
   const videos = videoManifest.vdo?.short;
   if (!Array.isArray(videos) || videos.length !== 1 || videos[0]?.ratio !== "9:16" || videos[0]?.category !== "intro") {
     throw new Error("Invalid intro video manifest");
   }
   const video = { key: assetKey(videos[0].src, directory, ".mp4"), contentType: "video/mp4" };
   if (!video.key.startsWith(`${directory}/video/`)) throw new Error("Invalid intro video destination");
-  const targets = [...images.flatMap(({ variants }) => variants), video];
-  const keys = new Set(targets.map(({ key }) => key));
-  if (keys.size !== targets.length || images.some(({ source }) => keys.has(source))) {
-    throw new Error("Conflicting asset destinations in Drama manifest");
-  }
-  return { manifest, directory, images, targets, video };
+  return video;
 }
 
 export async function mediaRoot(parent) {
@@ -134,15 +139,33 @@ async function upload(storage, root, asset) {
 
 export async function buildMedia(storage, root, job, python) {
   const trailer = job.drama_trailer_id;
-  const { manifest, directory, images, video } = await mediaPlan(storage, trailer, job.year);
-  let failed = false;
+  const directory = `drama/life-story-${job.year + 543}/${trailer}`;
+  const videoReady = verifyOrUploadVideo().catch(() => false);
+  const image = await buildImages(storage, root, directory, trailer, python)
+    .catch(() => ({ is_base_png: null, is_asset_image: false }));
+  return { ...image, is_asset_video: await videoReady };
+
+  async function verifyOrUploadVideo() {
+    const video = await videoPlan(storage, trailer, directory);
+    const existing = await storage.head(video.key);
+    if (existing) return validObject(existing, video.contentType);
+    await upload(storage, root, video);
+    return true;
+  }
+}
+
+async function buildImages(storage, root, directory, trailer, python) {
+  const { manifest, images } = await imagePlan(storage, trailer, directory);
+  const failedSources = await encode(python, root, { manifest, directory, trailer, preflight: true }).catch(() => null);
+  const is_base_png = failedSources === null ? null : failedSources.length === 0;
+  let is_asset_image = true;
   for (const { group, index, variants } of images) {
     try {
       const missing = [];
       for (const asset of variants) {
         const existing = await storage.head(asset.key);
         if (!existing) missing.push(asset);
-        else if (!validObject(existing, asset.contentType)) failed = true;
+        else if (!validObject(existing, asset.contentType)) is_asset_image = false;
       }
       if (!missing.length) continue;
       const work = await encode(python, root, { manifest, directory, trailer, group, index, missing: missing.map(({ key }) => key) });
@@ -152,24 +175,25 @@ export async function buildMedia(storage, root, job, python) {
           if (!staged.has(asset.key)) throw new Error("Asset staging failed");
           await upload(storage, root, asset);
         } catch {
-          failed = true;
+          is_asset_image = false;
         }
       }
     } catch {
-      failed = true;
+      is_asset_image = false;
     }
   }
-  const existingVideo = await storage.head(video.key);
-  if (!existingVideo) await upload(storage, root, video);
-  else if (!validObject(existingVideo, video.contentType)) failed = true;
-  if (failed) throw new Error("One or more Drama assets could not be staged or uploaded");
+  return { is_base_png, is_asset_image };
 }
 
 export async function cleanMedia(storage, root, job) {
-  const { directory, targets } = await mediaPlan(storage, job.drama_trailer_id, job.year);
+  const trailer = job.drama_trailer_id;
+  const directory = `drama/life-story-${job.year + 543}/${trailer}`;
+  const [{ targets }, video] = await Promise.all([
+    imagePlan(storage, trailer, directory), videoPlan(storage, trailer, directory),
+  ]);
   const directories = new Set();
   let retained = 0;
-  for (const asset of targets) {
+  for (const asset of [...targets, video]) {
     for (let parent = dirname(asset.key); parent !== directory; parent = dirname(parent)) {
       directories.add(parent);
     }
