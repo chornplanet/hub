@@ -8,6 +8,8 @@ Use the batch `POST /v1/build_webp/start` on **Connect** to build, upload, verif
 
 Hub receives `POST /v1/build_webp/local_start` and `POST /v1/build_webp/local_clean_images` from Connect. Both accept a job ID, phase, trailer slug, and Gregorian year, persist the job before returning `202`, and safely accept repeat dispatches for the same job and phase. Hub retries delivery of the result to Connect until acknowledged.
 
+Build results report whether all manifest-listed base PNGs are readable across `desktop`, `square`, and `verticals`, along with independent upload results for images and video. Hub saves the results with the job so retries send the same evidence. An unavailable mount or interrupted check does not report missing files as a confirmed finding. Connect independently verifies R2 and owns the Drama overview and its publication flag.
+
 Hub reads `image.json` and `video.json` from `R2_DATA_BUCKET` and uses their exact asset keys. Place the trailer’s source PNGs and the intro MP4 under `${LOCAL_DIRECTORY_PARENT}/drama/life-story-<year + 543>/<trailer-slug>/` at the manifest paths. Existing 2569 yearless PNG folders and Classroom’s `square/s.square.png` are also supported. Hub builds missing WebP and Open Graph PNGs, uploads these and the manifest-listed intro MP4 if absent, and preserves existing R2 objects. On cleanup it compares local files to their R2 copies before deleting them; original PNGs, unrelated files, and files that cannot be matched are kept. Hub also removes empty directories along those generated file paths, including directories left by earlier cleanup runs. It keeps the trailer’s root, non-empty directories, and unrelated directories.
 
 ## Develop in WSL

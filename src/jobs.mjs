@@ -18,13 +18,16 @@ export function openJobs(filename) {
       PRIMARY KEY (job_id, phase)
     ) STRICT;
   `);
+  if (!db.prepare("PRAGMA table_info(media_jobs)").all().some(({ name }) => name === "readiness")) {
+    db.exec("ALTER TABLE media_jobs ADD COLUMN readiness TEXT");
+  }
   const insert = db.prepare(`
     INSERT INTO media_jobs (job_id, phase, drama_trailer_id, year) VALUES (?, ?, ?, ?)
     ON CONFLICT(job_id, phase) DO NOTHING
   `);
   const read = db.prepare("SELECT drama_trailer_id, year FROM media_jobs WHERE job_id = ? AND phase = ?");
   const next = db.prepare("SELECT * FROM media_jobs WHERE status = 'queued' ORDER BY rowid LIMIT 1");
-  const done = db.prepare("UPDATE media_jobs SET status = 'reporting', error = ? WHERE job_id = ? AND phase = ?");
+  const done = db.prepare("UPDATE media_jobs SET status = 'reporting', error = ?, readiness = ? WHERE job_id = ? AND phase = ?");
   const nextCallback = db.prepare(`
     SELECT * FROM media_jobs WHERE status = 'reporting' AND callback_at <= ? ORDER BY callback_at, rowid LIMIT 1
   `);
@@ -39,7 +42,7 @@ export function openJobs(filename) {
       return row.drama_trailer_id === drama_trailer_id && row.year === year;
     },
     next: () => next.get(),
-    done: (job, error) => done.run(error, job.job_id, job.phase),
+    done: (job, error, readiness) => done.run(error, readiness && JSON.stringify(readiness), job.job_id, job.phase),
     nextCallback: () => nextCallback.get(Date.now()),
     retry(job) {
       const retryIn = Math.min(300, 2 ** Math.min(job.callback_attempts + 1, 9)) * 1000;
@@ -55,17 +58,22 @@ export async function processJob(jobs, config, storage) {
   if (!job) return;
   const localRoot = await mediaRoot(config.LOCAL_DIRECTORY_PARENT).catch(() => null);
   let failure = null;
+  let readiness = null;
   if (!localRoot) {
     failure = "LOCAL_MOUNT_UNAVAILABLE";
   } else {
     try {
-      if (job.phase === "build") await buildMedia(storage, localRoot, job, config.HUB_PYTHON);
-      else await cleanMedia(storage, localRoot, job);
+      if (job.phase === "build") {
+        readiness = await buildMedia(storage, localRoot, job, config.HUB_PYTHON);
+        if (!readiness.is_asset_image || !readiness.is_asset_video || readiness.is_base_png === null) {
+          failure = "BUILD_LOCAL_FAILED";
+        }
+      } else await cleanMedia(storage, localRoot, job);
     } catch {
       failure = job.phase === "build" ? "BUILD_LOCAL_FAILED" : "CLEAN_LOCAL_FAILED";
     }
   }
-  jobs.done(job, failure);
+  jobs.done(job, failure, readiness);
   console.log(JSON.stringify({ job_id: job.job_id, drama_trailer_id: job.drama_trailer_id, phase: job.phase, error: failure }));
 }
 
@@ -73,14 +81,14 @@ export async function sendResult(jobs, config, request = fetch) {
   const job = jobs.nextCallback();
   if (!job) return;
   try {
-    const { job_id, drama_trailer_id, phase, error } = job;
+    const { job_id, drama_trailer_id, phase, error, readiness } = job;
     const result = await request(new URL("/internal/build_webp/result", config.CONNECT_URL), {
       method: "POST",
       headers: {
         Authorization: `Bearer ${config.HUB_CALLBACK_TOKEN}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ job_id, drama_trailer_id, phase, error }),
+      body: JSON.stringify({ job_id, drama_trailer_id, phase, error, ...(readiness && { readiness: JSON.parse(readiness) }) }),
       redirect: "error",
       signal: AbortSignal.timeout(30_000),
     });
