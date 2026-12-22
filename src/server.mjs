@@ -20,6 +20,7 @@ const configSchema = z.object({
   HOST: z.string().default("127.0.0.1"),
   PORT: z.coerce.number().int().min(1).max(65535).default(8787),
   LOCAL_DIRECTORY_PARENT: required.refine(isAbsolute),
+  HUB_HOST_MEDIA_PARENT: required.refine(isAbsolute).optional(),
   HUB_DB_PATH: required.default(".state/hub.sqlite"),
   HUB_PYTHON: required.default("image-processing/.venv/bin/python"),
   HUB_JOB_TOKEN: required,
@@ -70,7 +71,7 @@ export function createHubServer(config, jobs) {
   return createServer({ requestTimeout: 10_000, headersTimeout: 5000 }, async (request, response) => {
     try {
       if (request.method === "GET" && request.url === "/health") {
-        const ready = await mediaRoot(config.LOCAL_DIRECTORY_PARENT).catch(() => null);
+        const ready = await mediaRoot(config).catch(() => null);
         return respond(response, ready ? 200 : 503, { status: ready ? "ok" : "mount_unavailable" });
       }
       const start = request.url === "/v1/build_webp/local_start";
@@ -122,7 +123,7 @@ async function main() {
   });
   server.listen(config.PORT, config.HOST);
   const loops = [
-    repeat(abort.signal, () => processJob(jobs, config, storage)),
+    repeat(abort.signal, () => processJob(jobs, config, storage, abort.signal)),
     repeat(abort.signal, () => sendResult(jobs, config)),
   ].map((loop) => loop.catch(() => {
     console.error("A Hub job loop stopped unexpectedly");

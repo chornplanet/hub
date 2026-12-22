@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the Chorn Planet Hub media mount
+
+[Timer]
+OnStartupSec=5s
+OnUnitInactiveSec=10s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

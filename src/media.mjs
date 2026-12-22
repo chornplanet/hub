@@ -4,6 +4,7 @@ import { createReadStream } from "node:fs";
 import { open, realpath, rmdir, stat, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { verifyDrive } from "./drive.mjs";
 
 const encoder = fileURLToPath(new URL("../image-processing/build_webp.py", import.meta.url));
 const groups = { square: 1, desktop: 1, verticals: 10 };
@@ -59,12 +60,13 @@ async function videoPlan(storage, trailer, directory) {
   return video;
 }
 
-export async function mediaRoot(parent) {
-  const root = await realpath(parent);
+export async function mediaRoot(config) {
+  const root = await realpath(config.LOCAL_DIRECTORY_PARENT);
   const drama = join(root, "drama");
   if (await realpath(drama) !== drama || !(await stat(drama)).isDirectory()) {
     throw new Error("Drama directory is unavailable");
   }
+  await verifyDrive(config, drama);
   return root;
 }
 

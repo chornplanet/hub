@@ -1,0 +1,8 @@
+[Unit]
+Description=Restore the WSL drive and Docker media bind for Chorn Planet Hub
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/chornplanet/.system/hub
+ExecStart=/bin/bash %h/chornplanet/.system/hub/scripts/ensure-compose-media.sh --recover
+TimeoutStartSec=3min
