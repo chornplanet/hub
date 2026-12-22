@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
+import { mountLocalDrive, usesWindowsDrive } from "./drive.mjs";
 import { buildMedia, cleanMedia, mediaRoot } from "./media.mjs";
 
 export function openJobs(filename) {
@@ -53,10 +54,23 @@ export function openJobs(filename) {
   };
 }
 
-export async function processJob(jobs, config, storage) {
+async function prepareMedia(config, signal) {
+  await mountLocalDrive(config, signal);
+  const waitForHost = config.HUB_HOST_MEDIA_PARENT && usesWindowsDrive(config.HUB_HOST_MEDIA_PARENT);
+  const deadline = performance.now() + (waitForHost ? 45_000 : 0);
+  do {
+    const root = await mediaRoot(config).catch(() => null);
+    if (root || performance.now() >= deadline) return root;
+    await delay(1000, undefined, { signal });
+  } while (!signal?.aborted);
+  return null;
+}
+
+export async function processJob(jobs, config, storage, signal) {
   const job = jobs.next();
   if (!job) return;
-  const localRoot = await mediaRoot(config.LOCAL_DIRECTORY_PARENT).catch(() => null);
+  const localRoot = await prepareMedia(config, signal).catch(() => null);
+  if (signal?.aborted) return;
   let failure = null;
   let readiness = null;
   if (!localRoot) {

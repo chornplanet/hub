@@ -34,6 +34,7 @@ fi
 # Leave the current release running if the image is not yet available.
 docker pull "$HUB_IMAGE"
 git merge --ff-only "$revision"
+bash scripts/ensure-compose-media.sh
 docker compose up -d --no-deps --no-build --wait --wait-timeout 75 hub
 curl --fail --silent --show-error http://127.0.0.1:18787/health
 printf '%s\n' "$revision" > .state/deployed

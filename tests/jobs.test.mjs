@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -64,4 +64,20 @@ test("authenticates dispatches and preserves jobs and unsent callbacks across re
   } finally {
     jobs.close();
   }
+});
+
+test("keeps a build queued if Hub restarts during drive recovery", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "hub-recovery-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "drama"));
+  const jobs = openJobs(":memory:");
+  t.after(() => jobs.close());
+  const job = { job_id: crypto.randomUUID(), phase: "build", drama_trailer_id: "test-trailer", year: 2026 };
+  jobs.accept(job);
+  const config = { LOCAL_DIRECTORY_PARENT: root, HUB_HOST_MEDIA_PARENT: "/mnt/g/media" };
+  const manifest = t.mock.fn();
+  await processJob(jobs, config, { manifest }, AbortSignal.timeout(30));
+  assert.equal(manifest.mock.callCount(), 0);
+  assert.equal(jobs.next().job_id, job.job_id);
+  assert.equal(jobs.nextCallback(), undefined);
 });

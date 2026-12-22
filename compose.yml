@@ -10,6 +10,7 @@ services:
     env_file: .env
     environment:
       LOCAL_DIRECTORY_PARENT: /media
+      HUB_HOST_MEDIA_PARENT: "${LOCAL_DIRECTORY_PARENT:?Set LOCAL_DIRECTORY_PARENT in .env}"
       HOST: 0.0.0.0
       PORT: 8787
       HUB_DB_PATH: /state/hub.sqlite
