@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
+import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { mountLocalDrive, usesWindowsDrive } from "./drive.mjs";
 import { buildMedia, cleanMedia, mediaRoot } from "./media.mjs";
 
 export function openJobs(filename) {
@@ -18,6 +18,12 @@ export function openJobs(filename) {
       callback_attempts INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (job_id, phase)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS people_image_jobs (
+      job_id TEXT PRIMARY KEY,
+      result TEXT
+    ) STRICT;
+    CREATE UNIQUE INDEX IF NOT EXISTS one_pending_people_image_job
+      ON people_image_jobs ((1)) WHERE result IS NULL;
   `);
   if (!db.prepare("PRAGMA table_info(media_jobs)").all().some(({ name }) => name === "readiness")) {
     db.exec("ALTER TABLE media_jobs ADD COLUMN readiness TEXT");
@@ -36,7 +42,23 @@ export function openJobs(filename) {
     UPDATE media_jobs SET callback_at = ?, callback_attempts = callback_attempts + 1 WHERE job_id = ? AND phase = ?
   `);
   const delivered = db.prepare("UPDATE media_jobs SET status = 'reported' WHERE job_id = ? AND phase = ?");
+  const peopleNext = db.prepare("SELECT job_id FROM people_image_jobs WHERE result IS NULL");
+  const peopleInsert = db.prepare("INSERT OR IGNORE INTO people_image_jobs (job_id) VALUES (?)");
+  const peopleRead = db.prepare("SELECT result FROM people_image_jobs WHERE job_id = ?");
+  const peopleDone = db.prepare("UPDATE people_image_jobs SET result = ? WHERE job_id = ?");
   return {
+    acceptPeople() {
+      const id = randomUUID();
+      if (peopleInsert.run(id).changes) return id;
+      return peopleNext.get().job_id;
+    },
+    peopleNext: () => peopleNext.get(),
+    peopleResult(id) {
+      const row = peopleRead.get(id);
+      return row && { job_id: id, status: row.result ? "completed" : "pending",
+        ...(row.result && { result: JSON.parse(row.result) }) };
+    },
+    peopleDone: (id, result) => peopleDone.run(JSON.stringify(result), id),
     accept({ job_id, phase, drama_trailer_id, year }) {
       insert.run(job_id, phase, drama_trailer_id, year);
       const row = read.get(job_id, phase);
@@ -54,22 +76,10 @@ export function openJobs(filename) {
   };
 }
 
-async function prepareMedia(config, signal) {
-  await mountLocalDrive(config, signal);
-  const waitForHost = config.HUB_HOST_MEDIA_PARENT && usesWindowsDrive(config.HUB_HOST_MEDIA_PARENT);
-  const deadline = performance.now() + (waitForHost ? 45_000 : 0);
-  do {
-    const root = await mediaRoot(config).catch(() => null);
-    if (root || performance.now() >= deadline) return root;
-    await delay(1000, undefined, { signal });
-  } while (!signal?.aborted);
-  return null;
-}
-
 export async function processJob(jobs, config, storage, signal) {
   const job = jobs.next();
   if (!job) return;
-  const localRoot = await prepareMedia(config, signal).catch(() => null);
+  const localRoot = await mediaRoot(config).catch(() => null);
   if (signal?.aborted) return;
   let failure = null;
   let readiness = null;

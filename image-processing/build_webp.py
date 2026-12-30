@@ -1,5 +1,6 @@
 """Stage missing variants from a Drama R2 manifest on the Hub host."""
 
+import hashlib
 import json
 import os
 import re
@@ -139,7 +140,7 @@ def source_path(root, directory, key):
     canonical = root / key
     if canonical.is_file():
         return canonical
-    # The existing 2569 source folders on G: predate the annual R2 prefix.
+    # Existing 2569 source folders predate the annual R2 prefix.
     prefix = "drama/life-story-2569/"
     if directory.startswith(prefix):
         legacy = root / "drama" / key.removeprefix(prefix)
@@ -163,16 +164,64 @@ def read_source(root, directory, source_key):
     return source
 
 
+def people_image(root, stem):
+    if not re.fullmatch(r"[a-z0-9-]+(?: and [a-z0-9-]+)*(?: \([a-z0-9-]+\))*", stem):
+        raise ValueError("Invalid people image name")
+    source = root / "people" / f"{stem}.png"
+    target = source.with_suffix(".webp")
+    for path in (source, target):
+        if path.resolve() != path:
+            raise ValueError("Unexpected people image path")
+    source_hash = None
+    if source.exists():
+        if not source.is_file():
+            raise ValueError("Invalid PNG path")
+        with source.open("rb") as file:
+            png = file.read(MAX_SOURCE_BYTES + 1)
+        if not 0 < len(png) <= MAX_SOURCE_BYTES:
+            raise ValueError("Invalid PNG size")
+        source_hash = hashlib.sha256(png).hexdigest()
+        with open_source(png) as original:
+            mode = "RGBA" if "A" in original.getbands() or "transparency" in original.info else "RGB"
+            with original.convert(mode) as image:
+                encoded = encode_variant(image, Variant("reference", target.name, 2048, 2048, 90))
+        if not target.exists():
+            with NamedTemporaryFile(dir=target.parent, prefix=".hub-", suffix=".tmp", delete=False) as output:
+                temporary = Path(output.name)
+            try:
+                temporary.write_bytes(encoded)
+                try:
+                    os.link(temporary, target)
+                except FileExistsError:
+                    pass
+            finally:
+                temporary.unlink(missing_ok=True)
+        if target.resolve() != target or not target.is_file() or (
+            target.stat().st_size != len(encoded) or target.read_bytes() != encoded
+        ):
+            raise ValueError("Existing WebP does not match the PNG")
+    if not target.is_file() or not 0 < target.stat().st_size <= MAX_SOURCE_BYTES:
+        raise ValueError("Invalid WebP size")
+    with Image.open(target, formats=["WEBP"]) as image:
+        if image.width * image.height > MAX_SOURCE_PIXELS:
+            raise ValueError("WebP exceeds the pixel limit")
+        image.load()
+    return {"source_hash": source_hash}
+
+
 def main():
     # The launcher supplies only manifest metadata. Source PNGs are local.
     task = json.loads(sys.stdin.buffer.readline(MAX_MANIFEST_BYTES + 4096))
+    root = Path(os.environ["LOCAL_DIRECTORY_PARENT"]).resolve(strict=True)
+    if "people" in task:
+        print(json.dumps(people_image(root, task["people"])))
+        return
     directory = task["directory"]
     trailer = task["trailer"]
     if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", trailer) or not re.fullmatch(
         rf"drama/life-story-[0-9]+/{trailer}", directory
     ):
         raise ValueError("Invalid trailer directory")
-    root = Path(os.environ["LOCAL_DIRECTORY_PARENT"]).resolve(strict=True)
     if task.get("preflight") is True:
         failed = []
         for group, size in GROUP_SIZES.items():
