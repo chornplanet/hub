@@ -16,7 +16,7 @@ Hub reads `image.json` and `video.json` from `R2_DATA_BUCKET` and uses their exa
 
 Place source PNGs in `${LOCAL_DIRECTORY_PARENT}/people/`. Submit an authenticated `POST /v1/people/create` to **Hub** using its job bearer and, for the public Tunnel hostname, the Cloudflare Access service credentials. The request has no body. Hub returns `202` with a job ID and a `Location` for authenticated `GET` polling. A second submission while a batch is pending returns the same job.
 
-Name files after active Connect `people_id` values. A filename such as `alice-arisara.png` targets one person; `khwan-nichaphat and tonkla-phuwin (2).png` targets both. Suffixes like `(2)` and `(warrior)` stay in the asset key. Hub uploads WebPs under `people/` without overwriting different remote files. It removes an unchanged source PNG only after verifying the matching WebP in R2 and receiving acknowledgment from Connect. Inspect `result.failures` on completed jobs; correct the reported issue and submit another batch to retry. Successfully processed WebPs remain on disk.
+Name files after active Connect `people_id` values. A filename such as `alice-arisara.png` targets one person; `khwan-nichaphat and tonkla-phuwin (2).png` targets both. Suffixes like `(2)` and `(warrior)` stay in the asset key. Hub uploads WebPs under `people/` without overwriting different remote files. It removes an unchanged source PNG after Connect confirms the matching R2 upload, then links the image to People records. `result.removed_pngs` counts cleaned-up sources and `result.processed` counts linked images. If linking fails, the local WebP remains available for retry; inspect `result.failures`, correct the reported issue, and submit another batch.
 
 ## Development environment
 

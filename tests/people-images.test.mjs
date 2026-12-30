@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { openJobs } from "../src/jobs.mjs";
 import { processPeopleJob } from "../src/people-images.mjs";
 
-test("keeps PNGs until the matching WebP is uploaded and acknowledged", async (t) => {
+test("cleans up verified uploads even when People linking fails", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "hub-people-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, "people"));
@@ -24,7 +24,8 @@ test("keeps PNGs until the matching WebP is uploaded and acknowledged", async (t
   };
   let remote;
   let uploadFails = true;
-  let connectFails = true;
+  let verifyFails = true;
+  let linkFails = true;
   const storage = {
     async upload(key, type, path) {
       assert.equal(key, `people/${stem}.webp`);
@@ -40,9 +41,11 @@ test("keeps PNGs until the matching WebP is uploaded and acknowledged", async (t
   t.mock.method(globalThis, "fetch", async (url, request) => {
     assert.equal(url.pathname, "/internal/people/images");
     assert.equal(request.headers.Authorization, "Bearer test-callback");
-    const { filename, etag } = JSON.parse(request.body);
+    const { filename, etag, verify_only } = JSON.parse(request.body);
     assert.equal(filename, `${stem}.webp`);
-    return new Response(null, { status: etag && connectFails ? 503 : 204 });
+    assert.equal(etag, '"webp"');
+    const status = verify_only ? (verifyFails ? 409 : 204) : (linkFails ? 404 : 204);
+    return new Response(null, { status });
   });
   const run = async () => {
     const id = jobs.acceptPeople();
@@ -53,10 +56,15 @@ test("keeps PNGs until the matching WebP is uploaded and acknowledged", async (t
   assert.equal((await run()).failures[0].code, "UPLOAD_FAILED");
   assert.ok(await readFile(png));
   uploadFails = false;
-  assert.equal((await run()).failures[0].code, "CONNECT_UPDATE_FAILED");
+  assert.equal((await run()).failures[0].code, "UPLOAD_VERIFICATION_FAILED");
   assert.ok(await readFile(png));
-  connectFails = false;
-  assert.deepEqual(await run(), { processed: 1, removed_pngs: 1, failures: [] });
+  verifyFails = false;
+  assert.deepEqual(await run(), {
+    processed: 0,
+    removed_pngs: 1,
+    failures: [{ filename: `${stem}.webp`, code: "CONNECT_UPDATE_FAILED" }],
+  });
   await assert.rejects(readFile(png), { code: "ENOENT" });
+  linkFails = false;
   assert.deepEqual(await run(), { processed: 1, removed_pngs: 0, failures: [] });
 });
