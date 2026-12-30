@@ -4,7 +4,6 @@ import { createReadStream } from "node:fs";
 import { open, realpath, rmdir, stat, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { verifyDrive } from "./drive.mjs";
 
 const encoder = fileURLToPath(new URL("../image-processing/build_webp.py", import.meta.url));
 const groups = { square: 1, desktop: 1, verticals: 10 };
@@ -60,13 +59,12 @@ async function videoPlan(storage, trailer, directory) {
   return video;
 }
 
-export async function mediaRoot(config) {
+export async function mediaRoot(config, directory = "drama") {
   const root = await realpath(config.LOCAL_DIRECTORY_PARENT);
-  const drama = join(root, "drama");
-  if (await realpath(drama) !== drama || !(await stat(drama)).isDirectory()) {
-    throw new Error("Drama directory is unavailable");
+  const media = join(root, directory);
+  if (await realpath(media) !== media || !(await stat(media)).isDirectory()) {
+    throw new Error("Media directory is unavailable");
   }
-  await verifyDrive(config, drama);
   return root;
 }
 
@@ -87,13 +85,13 @@ function validObject(object, contentType) {
   return object?.ContentLength > 0 && object.ContentType === contentType && !object.Metadata?.deleted_at;
 }
 
-function encode(python, root, task) {
+export function encode(python, root, task) {
   return new Promise((resolve, reject) => {
     const child = execFile(python, [encoder], {
       timeout: 120_000,
       env: { PATH: process.env.PATH, LOCAL_DIRECTORY_PARENT: root, PYTHONDONTWRITEBYTECODE: "1" },
     }, (error, stdout) => {
-      if (error) return reject(new Error("The Drama image encoder failed"));
+      if (error) return reject(new Error("The image encoder failed"));
       try {
         resolve(JSON.parse(stdout));
       } catch (error) {
@@ -105,7 +103,7 @@ function encode(python, root, task) {
   });
 }
 
-async function digest(stream) {
+export async function digest(stream) {
   const hash = createHash("sha256");
   for await (const chunk of stream) hash.update(chunk);
   return hash.digest("hex");
@@ -118,7 +116,7 @@ async function matchesRemote(storage, asset, local, object) {
   return remoteHash === localHash;
 }
 
-async function upload(storage, root, asset) {
+export async function upload(storage, root, asset) {
   const { key, contentType } = asset;
   const local = await localFile(root, key);
   if (!local) throw new Error("The local upload source is missing");
@@ -135,8 +133,9 @@ async function upload(storage, root, asset) {
   const saved = await storage.upload(key, contentType, local.file, local.size);
   const verified = await storage.head(key);
   if (saved?.ETag && verified?.ETag === saved.ETag && validObject(verified, contentType) &&
-      verified.ContentLength === local.size) return;
+      verified.ContentLength === local.size) return verified;
   if (!await matchesRemote(storage, asset, local, verified)) throw new Error("The R2 upload could not be verified");
+  return verified;
 }
 
 export async function buildMedia(storage, root, job, python) {

@@ -2,26 +2,15 @@
 set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-recover=${1:-}
-if [[ "$recover" == --recover ]]; then
-  mkdir -p .state
-  exec 9>.state/deploy.lock
-  flock -n 9 || exit 0
-  container=$(docker compose ps --all --quiet hub)
-  [[ -n "$container" ]] || exit 0
-fi
-
 environment=$(docker compose config --environment)
 parent=$(sed -n 's/^LOCAL_DIRECTORY_PARENT=//p' <<< "$environment")
 case "$parent" in
-  /mnt/g|/mnt/g/*) ;;
-  *) exit 0 ;;
+  /mnt/c|/mnt/c/*) mountpoint -q /mnt/c ;;
 esac
-
-restored=$(timeout 20s bash scripts/ensure-drive-media.sh "$parent")
-if [[ "$recover" == --recover ]]; then
-  status=$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$container")
-  if [[ "$restored" == mounted || "$status" == 'running unhealthy' || "$status" == exited\ * || "$status" == created\ * ]]; then
-    docker restart "$container"
-  fi
-fi
+for directory in drama people; do
+  test -d "$parent/$directory" && test -r "$parent/$directory" &&
+    test -w "$parent/$directory" && test -x "$parent/$directory" || {
+      printf 'Hub media directory is unavailable: %s\n' "$directory" >&2
+      exit 1
+    }
+done

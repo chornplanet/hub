@@ -1,9 +1,0 @@
-[Unit]
-Description=Windows G: drive for Hub media
-ConditionVirtualization=wsl
-
-[Mount]
-What=G:
-Where=/mnt/g
-Type=drvfs
-TimeoutSec=15s

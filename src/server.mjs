@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { openJobs, processJob, repeat, sendResult } from "./jobs.mjs";
 import { mediaRoot } from "./media.mjs";
+import { processPeopleJob } from "./people-images.mjs";
 import { createStorage } from "./storage.mjs";
 
 const internalJob = z.strictObject({
@@ -20,7 +21,6 @@ const configSchema = z.object({
   HOST: z.string().default("127.0.0.1"),
   PORT: z.coerce.number().int().min(1).max(65535).default(8787),
   LOCAL_DIRECTORY_PARENT: required.refine(isAbsolute),
-  HUB_HOST_MEDIA_PARENT: required.refine(isAbsolute).optional(),
   HUB_DB_PATH: required.default(".state/hub.sqlite"),
   HUB_PYTHON: required.default("image-processing/.venv/bin/python"),
   HUB_JOB_TOKEN: required,
@@ -76,9 +76,22 @@ export function createHubServer(config, jobs) {
       }
       const start = request.url === "/v1/build_webp/local_start";
       const clean = request.url === "/v1/build_webp/local_clean_images";
-      if (request.method !== "POST" || (!start && !clean)) return respond(response, 404, { error: "NOT_FOUND" });
+      const people = request.method === "POST" && request.url === "/v1/people/create";
+      const peopleJob = request.method === "GET" && request.url?.match(/^\/v1\/people\/create\/([0-9a-f-]{36})$/);
+      if (!(people || peopleJob || (request.method === "POST" && (start || clean)))) {
+        return respond(response, 404, { error: "NOT_FOUND" });
+      }
       if (!timingSafeEqual(authDigest(request.headers.authorization ?? ""), expected)) {
         return respond(response, 401, { error: "UNAUTHORIZED" });
+      }
+      if (people) {
+        const job_id = jobs.acceptPeople();
+        response.setHeader("Location", `/v1/people/create/${job_id}`);
+        return respond(response, 202, { job_id });
+      }
+      if (peopleJob) {
+        const found = jobs.peopleResult(peopleJob[1]);
+        return found ? respond(response, 200, found) : respond(response, 404, { error: "NOT_FOUND" });
       }
       const job = await readJob(request);
       if (!job || start !== (job.phase === "build")) {
@@ -125,6 +138,7 @@ async function main() {
   const loops = [
     repeat(abort.signal, () => processJob(jobs, config, storage, abort.signal)),
     repeat(abort.signal, () => sendResult(jobs, config)),
+    repeat(abort.signal, () => processPeopleJob(jobs, config, storage, abort.signal)),
   ].map((loop) => loop.catch(() => {
     console.error("A Hub job loop stopped unexpectedly");
     process.exitCode = 1;
