@@ -20,10 +20,19 @@ async function connect(config, payload, signal) {
   if (response.status !== 204) throw new Error(`CONNECT_${response.status}`);
 }
 
+async function removeUnchangedImage(file, original, signal) {
+  const current = await lstat(file, { bigint: true });
+  if (!current.isFile() || original.ino !== current.ino || original.dev !== current.dev ||
+      original.ctimeNs !== current.ctimeNs || signal.aborted) {
+    throw new Error("Local image changed or cleanup was interrupted");
+  }
+  await unlink(file);
+}
+
 export async function processPeopleJob(jobs, config, storage, signal) {
   const job = jobs.peopleNext();
   if (!job) return;
-  const result = { processed: 0, removed_pngs: 0, failures: [] };
+  const result = { processed: 0, removed_pngs: 0, removed_webps: 0, failures: [] };
   const root = await mediaRoot(config, "people").catch(() => null);
   const entries = root && await readdir(join(root, "people"), { withFileTypes: true }).catch(() => null);
   if (!entries) {
@@ -44,11 +53,14 @@ export async function processPeopleJob(jobs, config, storage, signal) {
   for (const stem of [...stems].sort()) {
     if (signal.aborted) return;
     const filename = `${stem}.webp`;
+    const key = `people/${filename}`;
+    const webp = join(root, key);
     let stage = "ENCODE_FAILED";
     try {
       const { source_hash: sourceHash } = await encode(config.HUB_PYTHON, root, { people: stem });
       stage = "UPLOAD_FAILED";
-      const object = await upload(storage, root, { key: `people/${filename}`, contentType: "image/webp" });
+      const webpBeforeUpload = await lstat(webp, { bigint: true });
+      const object = await upload(storage, root, { key, contentType: "image/webp" });
       if (sourceHash) {
         stage = "UPLOAD_VERIFICATION_FAILED";
         await connect(config, { filename, etag: object.ETag, verify_only: true }, signal);
@@ -59,15 +71,15 @@ export async function processPeopleJob(jobs, config, storage, signal) {
             await digest(createReadStream(png, { flags: constants.O_RDONLY | constants.O_NOFOLLOW })) !== sourceHash) {
           throw new Error("Source PNG changed");
         }
-        const current = await lstat(png, { bigint: true });
-        if (original.ino !== current.ino || original.dev !== current.dev ||
-            original.ctimeNs !== current.ctimeNs || signal.aborted) throw new Error("Source PNG changed");
-        await unlink(png);
+        await removeUnchangedImage(png, original, signal);
         result.removed_pngs++;
       }
       stage = "CONNECT_UPDATE_FAILED";
       await connect(config, { filename, etag: object.ETag }, signal);
       result.processed++;
+      stage = "WEBP_CLEANUP_FAILED";
+      await removeUnchangedImage(webp, webpBeforeUpload, signal);
+      result.removed_webps++;
     } catch {
       result.failures.push({ filename, code: stage });
     }
