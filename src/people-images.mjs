@@ -5,14 +5,14 @@ import { digest, encode, mediaRoot, upload } from "./media.mjs";
 
 const imageName = /^([a-z0-9-]+(?: and [a-z0-9-]+)*(?: \([a-z0-9-]+\))*)\.(?:png|webp)$/;
 
-async function connect(config, filename, signal, etag) {
+async function connect(config, payload, signal) {
   const response = await fetch(new URL("/internal/people/images", config.CONNECT_URL), {
     method: "POST",
     headers: {
       Authorization: `Bearer ${config.HUB_CALLBACK_TOKEN}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({ filename, etag }),
+    body: JSON.stringify(payload),
     redirect: "error",
     signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
   });
@@ -44,17 +44,14 @@ export async function processPeopleJob(jobs, config, storage, signal) {
   for (const stem of [...stems].sort()) {
     if (signal.aborted) return;
     const filename = `${stem}.webp`;
-    let stage = "PERSON_VALIDATION_FAILED";
+    let stage = "ENCODE_FAILED";
     try {
-      await connect(config, filename, signal);
-      stage = "ENCODE_FAILED";
       const { source_hash: sourceHash } = await encode(config.HUB_PYTHON, root, { people: stem });
       stage = "UPLOAD_FAILED";
       const object = await upload(storage, root, { key: `people/${filename}`, contentType: "image/webp" });
-      stage = "CONNECT_UPDATE_FAILED";
-      await connect(config, filename, signal, object.ETag);
-      result.processed++;
       if (sourceHash) {
+        stage = "UPLOAD_VERIFICATION_FAILED";
+        await connect(config, { filename, etag: object.ETag, verify_only: true }, signal);
         stage = "PNG_CLEANUP_FAILED";
         const png = join(root, "people", `${stem}.png`);
         const original = await lstat(png, { bigint: true });
@@ -68,6 +65,9 @@ export async function processPeopleJob(jobs, config, storage, signal) {
         await unlink(png);
         result.removed_pngs++;
       }
+      stage = "CONNECT_UPDATE_FAILED";
+      await connect(config, { filename, etag: object.ETag }, signal);
+      result.processed++;
     } catch {
       result.failures.push({ filename, code: stage });
     }
