@@ -7,12 +7,14 @@ import { test } from "node:test";
 import { openJobs } from "../src/jobs.mjs";
 import { processPeopleJob } from "../src/people-images.mjs";
 
-test("cleans up verified uploads even when People linking fails", async (t) => {
+test("cleans PNGs after upload verification and WebPs after People linking", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "hub-people-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, "people"));
   const stem = "test-person and other-person (2)";
   const png = join(root, "people", `${stem}.png`);
+  const webp = join(root, "people", `${stem}.webp`);
+  const changedWebp = "a local edit during registration";
   await writeFile(png, Buffer.from(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC", "base64",
   ));
@@ -26,6 +28,7 @@ test("cleans up verified uploads even when People linking fails", async (t) => {
   let uploadFails = true;
   let verifyFails = true;
   let linkFails = true;
+  let changeDuringLink = false;
   const storage = {
     async upload(key, type, path) {
       assert.equal(key, `people/${stem}.webp`);
@@ -44,8 +47,10 @@ test("cleans up verified uploads even when People linking fails", async (t) => {
     const { filename, etag, verify_only } = JSON.parse(request.body);
     assert.equal(filename, `${stem}.webp`);
     assert.equal(etag, '"webp"');
-    const status = verify_only ? (verifyFails ? 409 : 204) : (linkFails ? 404 : 204);
-    return new Response(null, { status });
+    if (verify_only) return new Response(null, { status: verifyFails ? 409 : 204 });
+    if (linkFails) return new Response(null, { status: 404 });
+    if (changeDuringLink) await writeFile(webp, changedWebp);
+    return new Response(null, { status: 204 });
   });
   const run = async () => {
     const id = jobs.acceptPeople();
@@ -55,6 +60,7 @@ test("cleans up verified uploads even when People linking fails", async (t) => {
   };
   assert.equal((await run()).failures[0].code, "UPLOAD_FAILED");
   assert.ok(await readFile(png));
+  assert.ok(await readFile(webp));
   uploadFails = false;
   assert.equal((await run()).failures[0].code, "UPLOAD_VERIFICATION_FAILED");
   assert.ok(await readFile(png));
@@ -62,9 +68,23 @@ test("cleans up verified uploads even when People linking fails", async (t) => {
   assert.deepEqual(await run(), {
     processed: 0,
     removed_pngs: 1,
+    removed_webps: 0,
     failures: [{ filename: `${stem}.webp`, code: "CONNECT_UPDATE_FAILED" }],
   });
   await assert.rejects(readFile(png), { code: "ENOENT" });
+  assert.deepEqual(await readFile(webp), remote);
   linkFails = false;
-  assert.deepEqual(await run(), { processed: 1, removed_pngs: 0, failures: [] });
+  changeDuringLink = true;
+  assert.deepEqual(await run(), {
+    processed: 1,
+    removed_pngs: 0,
+    removed_webps: 0,
+    failures: [{ filename: `${stem}.webp`, code: "WEBP_CLEANUP_FAILED" }],
+  });
+  assert.equal(await readFile(webp, "utf8"), changedWebp);
+  await writeFile(webp, remote);
+  changeDuringLink = false;
+  assert.deepEqual(await run(), { processed: 1, removed_pngs: 0, removed_webps: 1, failures: [] });
+  await assert.rejects(readFile(webp), { code: "ENOENT" });
+  assert.deepEqual(await run(), { processed: 0, removed_pngs: 0, removed_webps: 0, failures: [] });
 });
